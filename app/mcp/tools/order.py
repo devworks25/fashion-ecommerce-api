@@ -1,9 +1,18 @@
 """Order tools for the MCP server."""
 
-from fastmcp import FastMCP
+import mcp_types
+from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 
-from app.mcp.tools.common import PageLimit, get_mcp_admin, get_mcp_customer, register_tool_group
+from app.cart import service as cart_service
+from app.mcp.tools.common import (
+    PageLimit,
+    client_can_confirm,
+    confirm_with_user,
+    get_mcp_admin,
+    get_mcp_customer,
+    register_tool_group,
+)
 from app.order import service as order_service
 from app.order.schemas import CheckoutRequest, OrderListResponse, OrderResponse, OrderStatus
 from app.shipping.schemas import ShippingMethod
@@ -33,30 +42,47 @@ def get_my_order(order_id: str) -> OrderResponse:
     return order_service.get_order(get_mcp_customer().customer_id, order_id)
 
 
-def checkout(
+async def checkout(
+    ctx: Context,
     address_id: str | None = None,
     shipping_method: ShippingMethod = ShippingMethod.STANDARD,
     notes: str | None = None,
     confirmed: bool = False,
-) -> OrderResponse:
+) -> OrderResponse | mcp_types.InputRequiredResult:
     """Place an order for everything in the cart, after the user confirms the total.
 
     Uses the saved address with ``address_id``, or the default address.
+    If the client supports elicitation, the user is asked directly and
+    ``confirmed`` is ignored.
 
     Args:
+        ctx: The MCP context, filled in by FastMCP.
         address_id: Id of a saved address.
         shipping_method: STANDARD or EXPRESS. Use get_shipping_options to compare.
         notes: Delivery notes.
-        confirmed: Set to true only after the user has seen the total and agreed.
+        confirmed: Only for clients that cannot ask the user. Set to true after
+            the user has seen the total and agreed.
 
     Returns:
-        OrderResponse: The created order.
+        OrderResponse | InputRequiredResult: The created order, or the
+        question for the user when they have not answered yet.
 
     Raises:
         ToolError: If the user has not confirmed.
     """
     customer = get_mcp_customer()
-    if not confirmed:
+    if client_can_confirm(ctx):
+        cart = cart_service.get_cart(customer.customer_id)
+        question = (
+            f"Place the order for {cart.item_count} item(s), subtotal {cart.subtotal} {cart.currency} "
+            f"plus {shipping_method.value} shipping?"
+        )
+        answer = await confirm_with_user(ctx, question)
+        if isinstance(answer, mcp_types.InputRequiredResult):
+            return answer
+        if not answer:
+            raise ToolError("The user did not confirm, so no order was placed.")
+    elif not confirmed:
         raise ToolError(
             "Show the user the cart and shipping fee, ask them to confirm, "
             "then call checkout again with confirmed=true."
@@ -65,21 +91,35 @@ def checkout(
     return order_service.checkout(customer, data)
 
 
-def cancel_my_order(order_id: str, confirmed: bool = False) -> OrderResponse:
+async def cancel_my_order(
+    ctx: Context, order_id: str, confirmed: bool = False
+) -> OrderResponse | mcp_types.InputRequiredResult:
     """Cancel an order that has not shipped and return its stock, after the user confirms.
 
+    If the client supports elicitation, the user is asked directly and
+    ``confirmed`` is ignored.
+
     Args:
+        ctx: The MCP context, filled in by FastMCP.
         order_id: The order id.
-        confirmed: Set to true only after the user agreed to cancel.
+        confirmed: Only for clients that cannot ask the user. Set to true after
+            the user agreed to cancel.
 
     Returns:
-        OrderResponse: The cancelled order.
+        OrderResponse | InputRequiredResult: The cancelled order, or the
+        question for the user when they have not answered yet.
 
     Raises:
         ToolError: If the user has not confirmed.
     """
     customer = get_mcp_customer()
-    if not confirmed:
+    if client_can_confirm(ctx):
+        answer = await confirm_with_user(ctx, f"Cancel order {order_id}?")
+        if isinstance(answer, mcp_types.InputRequiredResult):
+            return answer
+        if not answer:
+            raise ToolError("The user did not confirm, so the order was not cancelled.")
+    elif not confirmed:
         raise ToolError("Ask the user to confirm, then call cancel_my_order again with confirmed=true.")
     return order_service.cancel_order(customer.customer_id, order_id)
 

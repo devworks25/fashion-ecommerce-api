@@ -8,14 +8,17 @@ the admin scope and the admin Okta group.
 
 from typing import Annotated
 
-from fastmcp import FastMCP
+import mcp_types
+from fastmcp import Context, FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_headers, get_http_request
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 from pydantic import Field
 
 from app.auth.schemas import CurrentCustomer
 from app.auth.service import authenticate_token, ensure_admin_access, ensure_customer_access
 from app.core.config import get_settings
-from app.core.exceptions import AuthenticationError
+from app.core.exceptions import AuthenticationError, PermissionDeniedError
 
 READ_ONLY = {"readOnlyHint": True, "openWorldHint": False}
 ADDS_DATA = {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False}
@@ -23,6 +26,8 @@ CHANGES_DATA = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint":
 
 # Same limit as the REST order and product routes.
 PageLimit = Annotated[int, Field(ge=1, le=100)]
+
+CONFIRM_KEY = "confirm"
 
 
 def is_http_request() -> bool:
@@ -65,8 +70,14 @@ def get_mcp_customer() -> CurrentCustomer:
 
     Returns:
         CurrentCustomer: The logged in customer.
+
+    Raises:
+        ToolError: If the caller is not logged in or lacks the scope.
     """
-    return ensure_customer_access(get_mcp_identity())
+    try:
+        return ensure_customer_access(get_mcp_identity())
+    except (AuthenticationError, PermissionDeniedError) as error:
+        raise ToolError(error.message) from error
 
 
 def get_mcp_admin() -> CurrentCustomer:
@@ -74,8 +85,112 @@ def get_mcp_admin() -> CurrentCustomer:
 
     Returns:
         CurrentCustomer: The admin.
+
+    Raises:
+        ToolError: If the caller is not logged in or is not an admin.
     """
-    return ensure_admin_access(get_mcp_identity())
+    try:
+        return ensure_admin_access(get_mcp_identity())
+    except (AuthenticationError, PermissionDeniedError) as error:
+        raise ToolError(error.message) from error
+
+
+def client_can_confirm(ctx: Context) -> bool:
+    """Check whether the MCP client can show the user a question (elicitation).
+
+    Args:
+        ctx: The MCP context of the tool call.
+
+    Returns:
+        bool: True when the client declared the elicitation capability.
+    """
+    try:
+        capabilities = ctx.session.client_capabilities
+    except RuntimeError:
+        return False
+    if capabilities is None:
+        return False
+    return capabilities.elicitation is not None
+
+
+def uses_new_protocol(ctx: Context) -> bool:
+    """Check whether the call came over MCP 2026-07-28 or later.
+
+    Newer connections ask the user by returning an InputRequiredResult.
+    Older ones ask with a server request (ctx.elicit).
+
+    Args:
+        ctx: The MCP context of the tool call.
+
+    Returns:
+        bool: True on the newer protocol.
+    """
+    request_context = ctx.request_context
+    if request_context is None:
+        return False
+    return request_context.protocol_version in MODERN_PROTOCOL_VERSIONS
+
+
+def build_question(message: str) -> mcp_types.InputRequiredResult:
+    """Build a yes/no question for the client to show the user.
+
+    Args:
+        message: The question to show.
+
+    Returns:
+        InputRequiredResult: The question. The client asks the user and calls
+        the tool again with the answer.
+    """
+    schema = {
+        "type": "object",
+        "properties": {"value": {"type": "boolean", "title": "Confirm"}},
+        "required": ["value"],
+    }
+    params = mcp_types.ElicitRequestFormParams(message=message, requested_schema=schema)
+    question = mcp_types.ElicitRequest(params=params)
+    return mcp_types.InputRequiredResult(input_requests={CONFIRM_KEY: question})
+
+
+def read_user_answer(ctx: Context) -> bool | None:
+    """Read the user's answer to the question from build_question.
+
+    Args:
+        ctx: The MCP context of the tool call.
+
+    Returns:
+        bool | None: None if the question was not asked yet, True if the user
+        said yes, False if they said no or closed the question.
+    """
+    answers = ctx.input_responses
+    if not answers or CONFIRM_KEY not in answers:
+        return None
+    answer = answers[CONFIRM_KEY]
+    if getattr(answer, "action", None) != "accept":
+        return False
+    content = answer.content or {}
+    return content.get("value") is True
+
+
+async def confirm_with_user(ctx: Context, message: str) -> bool | mcp_types.InputRequiredResult:
+    """Ask the user a yes/no question through their MCP client.
+
+    The question goes to the user, not the model, so the model cannot answer it.
+
+    Args:
+        ctx: The MCP context of the tool call.
+        message: The question to show.
+
+    Returns:
+        bool | InputRequiredResult: The user's answer. On the newer protocol
+        the first call gives an InputRequiredResult, which the tool must return.
+    """
+    if uses_new_protocol(ctx):
+        answer = read_user_answer(ctx)
+        if answer is None:
+            return build_question(message)
+        return answer
+    result = await ctx.elicit(message, response_type=bool, response_title="Confirm")
+    return result.action == "accept" and result.data is True
 
 
 def register_tool_group(

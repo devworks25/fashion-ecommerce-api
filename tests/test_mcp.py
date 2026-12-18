@@ -4,13 +4,14 @@ import asyncio
 
 import pytest
 from fastmcp import Client
+from fastmcp.client.elicitation import ElicitResult
 from fastmcp.exceptions import ToolError
 from mcp.shared.exceptions import MCPError
 
 from app.core.config import get_settings
 from app.mcp.server import mcp
 from app.mcp.tools import common
-from tests.conftest import ADMIN, create_sample_product, make_client_for, make_token
+from tests.conftest import ADMIN, CUSTOMER, create_sample_product, make_client_for, make_token
 
 
 def run_async(coroutine):
@@ -214,3 +215,115 @@ def test_list_products_returns_pages_of_ten():
     for product in first["items"] + second["items"]:
         product_ids.add(product["product_id"])
     assert len(product_ids) == 12
+
+
+ADDRESS = {
+    "full_name": "Riya Patel",
+    "phone": "+91 98765 00000",
+    "line1": "12 MG Road",
+    "city": "Pune",
+    "state": "Maharashtra",
+    "postal_code": "411001",
+}
+
+
+def place_sample_order() -> str:
+    """Put one product in the customer's cart and check out through the API.
+
+    Returns:
+        str: The new order id.
+    """
+    product = create_sample_product(make_client_for(ADMIN))
+    shopper = make_client_for(CUSTOMER)
+    item = {"product_id": product["product_id"], "sku": product["variants"][0]["sku"], "quantity": 1}
+    shopper.post("/api/v1/cart/items", json=item)
+    response = shopper.post("/api/v1/orders/checkout", json={"shipping_address": ADDRESS})
+    return response.json()["order_id"]
+
+
+async def call_tool_with_answer(name: str, arguments: dict, answer: str, mode: str):
+    """Call a tool from a client that answers the confirm question itself.
+
+    Args:
+        name: Tool name.
+        arguments: Tool arguments.
+        answer: "yes" to accept, anything else to decline.
+        mode: "auto" for the newest MCP protocol, "legacy" for the older one.
+
+    Returns:
+        tuple[CallToolResult | None, str, list]: The result, the error message
+        and the questions the client was shown.
+    """
+    questions = []
+
+    async def answer_question(message, response_type, params, context):
+        """Record the question and reply like a user would."""
+        questions.append(message)
+        if answer == "yes":
+            return {"value": True}
+        return ElicitResult(action="decline")
+
+    async with Client(mcp, elicitation_handler=answer_question, mode=mode) as mcp_client:
+        try:
+            result = await mcp_client.call_tool(name, arguments)
+            return result, "", questions
+        except ToolError as error:
+            return None, str(error), questions
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_cancel_asks_the_user_directly(monkeypatch, okta_keys, mode):
+    """The user's own answer decides, even if the model sends confirmed=true."""
+    use_mcp_token(monkeypatch, make_token(okta_keys))
+    order_id = place_sample_order()
+    arguments = {"order_id": order_id, "confirmed": True}
+
+    _, message, questions = run_async(call_tool_with_answer("cancel_my_order", arguments, "no", mode))
+    assert "did not confirm" in message
+    assert order_id in questions[0]
+    assert make_client_for(CUSTOMER).get(f"/api/v1/orders/{order_id}").json()["order_status"] == "CONFIRMED"
+
+    result, _, _ = run_async(call_tool_with_answer("cancel_my_order", {"order_id": order_id}, "yes", mode))
+    assert result.structured_content["order_status"] == "CANCELLED"
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_checkout_stops_when_the_user_says_no(monkeypatch, okta_keys, mode):
+    """Nothing is ordered and the cart stays as it was."""
+    use_mcp_token(monkeypatch, make_token(okta_keys))
+    product = create_sample_product(make_client_for(ADMIN), price=1000.0)
+    shopper = make_client_for(CUSTOMER)
+    item = {"product_id": product["product_id"], "sku": product["variants"][0]["sku"], "quantity": 1}
+    shopper.post("/api/v1/cart/items", json=item)
+
+    _, message, questions = run_async(call_tool_with_answer("checkout", {"confirmed": True}, "no", mode))
+    assert "no order was placed" in message
+    assert "1000.0" in questions[0]
+    assert len(shopper.get("/api/v1/cart").json()["items"]) == 1
+    assert shopper.get("/api/v1/orders").json()["items"] == []
+
+
+def test_server_reports_its_version():
+    """Clients see the app version in the server info."""
+
+    async def read_server_info():
+        """Connect and return the server info."""
+        async with Client(mcp) as mcp_client:
+            return mcp_client.server_info
+
+    server_info = run_async(read_server_info())
+    assert server_info.name == "Fashion Store"
+    assert server_info.version == get_settings().app_version
+
+
+def test_my_order_resource_needs_login():
+    """Reading an order without a token gives the login message."""
+
+    async def read_order():
+        """Read an order resource without a token."""
+        async with Client(mcp) as mcp_client:
+            await mcp_client.read_resource("store://orders/ANY")
+
+    with pytest.raises(MCPError) as error:
+        run_async(read_order())
+    assert "needs login" in str(error.value)

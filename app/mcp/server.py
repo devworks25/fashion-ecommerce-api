@@ -6,6 +6,7 @@ For local MCP clients that use stdio, run:  python -m app.mcp.server
 
 from fastmcp import FastMCP
 
+from app.core.config import get_settings
 from app.mcp.prompts import register_prompts
 from app.mcp.resources import register_resources
 from app.mcp.tools import register_tools
@@ -23,7 +24,7 @@ def create_mcp_server() -> FastMCP:
     Returns:
         FastMCP: The configured server.
     """
-    server = FastMCP(name="Fashion Store", instructions=SERVER_INSTRUCTIONS)
+    server = FastMCP(name="Fashion Store", version=get_settings().app_version, instructions=SERVER_INSTRUCTIONS)
     register_tools(server)
     register_resources(server)
     register_prompts(server)
