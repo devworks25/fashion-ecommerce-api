@@ -253,6 +253,21 @@ Shipment:  LABEL_CREATED → IN_TRANSIT → OUT_FOR_DELIVERY → DELIVERED
 
 ---
 
+## Gateway (MCP login)
+
+The gateway on port 8000 is the only public entry point. MCP requests need an Okta login; REST requests are
+passed to the app, which checks them as before. Keep the app private.
+
+Claude Desktop needs only this, and opens the Okta sign-in page itself:
+
+```json
+"fashion-store": { "command": "npx", "args": ["mcp-remote", "http://localhost:8000/mcp/"] }
+```
+
+Without Docker, run `uvicorn app.main:app --port 8002` and `uvicorn gateway.main:app --port 8000`.
+
+---
+
 ## MCP server
 
 The MCP server is mounted in the same app at **`/mcp/`** (streamable HTTP). Tools call the same service

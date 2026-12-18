@@ -23,11 +23,22 @@ services:
     env_file: .env
     environment:
       DYNAMODB_ENDPOINT_URL: http://dynamodb:8000
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
     depends_on:
       db-setup:
         condition: service_completed_successfully
+
+  gateway:
+    build: .
+    env_file: .env
+    environment:
+      GATEWAY_BACKEND_URL: http://api:8000
+    command: ["uvicorn", "gateway.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    depends_on:
+      - api
 
 volumes:
   dynamodb-data:

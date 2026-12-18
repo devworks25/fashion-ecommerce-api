@@ -22,6 +22,12 @@ os.environ["OKTA_AUDIENCE"] = "api://default"
 os.environ["OKTA_ADMIN_GROUP"] = "FashionStoreAdmins"
 os.environ["OKTA_CUSTOMER_SCOPE"] = "fashion.customer"
 os.environ["OKTA_ADMIN_SCOPE"] = "fashion.admin"
+os.environ["OKTA_CLIENT_SECRET"] = ""
+os.environ["OKTA_REDIRECT_URI"] = "http://localhost:8000/api/v1/auth/callback"
+os.environ["OKTA_SCOPES"] = "openid profile email offline_access fashion.customer"
+os.environ["GATEWAY_PUBLIC_URL"] = "http://localhost:8000"
+os.environ["GATEWAY_LOGIN_SCOPES"] = ""
+os.environ["GATEWAY_LOGIN_PROMPT"] = "login"
 
 from app.auth.dependencies import get_token_customer  # noqa: E402
 from app.auth.schemas import CurrentCustomer  # noqa: E402
