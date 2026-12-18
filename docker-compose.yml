@@ -1,0 +1,33 @@
+services:
+  dynamodb:
+    image: amazon/dynamodb-local:latest
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    working_dir: /home/dynamodblocal
+    user: root
+    ports:
+      - "8001:8000"
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+
+  db-setup:
+    build: .
+    env_file: .env
+    environment:
+      DYNAMODB_ENDPOINT_URL: http://dynamodb:8000
+    command: ["sh", "-c", "python -m scripts.create_tables && python -m scripts.seed_data"]
+    depends_on:
+      - dynamodb
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      DYNAMODB_ENDPOINT_URL: http://dynamodb:8000
+    ports:
+      - "8000:8000"
+    depends_on:
+      db-setup:
+        condition: service_completed_successfully
+
+volumes:
+  dynamodb-data:

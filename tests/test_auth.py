@@ -1,0 +1,152 @@
+"""Tests for Okta PKCE login, token verification and route protection."""
+
+import base64
+import hashlib
+import json
+import time
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+
+from app.auth import service
+from tests.conftest import make_token
+
+
+def test_code_challenge_is_s256_of_verifier():
+    """The challenge must be the base64url SHA-256 of the verifier, without padding."""
+    verifier = service.generate_code_verifier()
+    expected = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    assert 43 <= len(verifier) <= 128
+    assert service.create_code_challenge(verifier) == expected
+
+
+def test_login_returns_okta_url_and_sets_pkce_cookie(client):
+    """Login gives an Okta authorize URL with S256 challenge and stores the verifier in a cookie."""
+    response = client.get("/api/v1/auth/login")
+    assert response.status_code == 200
+    body = response.json()
+    query = parse_qs(urlparse(body["authorization_url"]).query)
+
+    assert body["authorization_url"].startswith("https://test.okta.com/oauth2/default/v1/authorize")
+    assert query["code_challenge_method"] == ["S256"]
+    assert query["state"] == [body["state"]]
+
+    cookie = json.loads(base64.urlsafe_b64decode(response.cookies["okta_pkce"]))
+    assert cookie["state"] == body["state"]
+    assert service.create_code_challenge(cookie["code_verifier"]) == query["code_challenge"][0]
+
+
+def test_callback_rejects_wrong_state(client):
+    """A callback whose state does not match the cookie is refused."""
+    client.get("/api/v1/auth/login")
+    response = client.get("/api/v1/auth/callback", params={"code": "abc", "state": "wrong"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "unauthorized"
+
+
+def test_callback_exchanges_code_with_verifier(client, monkeypatch):
+    """A valid callback sends the code and the stored verifier to Okta."""
+    sent = {}
+
+    def fake_post(url, data, headers, timeout):
+        """Pretend to be the Okta token endpoint."""
+        sent.update(data)
+        return httpx.Response(200, json={"access_token": "token-123", "token_type": "Bearer", "expires_in": 3600})
+
+    monkeypatch.setattr(service.httpx, "post", fake_post)
+    login = client.get("/api/v1/auth/login").json()
+    cookie = json.loads(base64.urlsafe_b64decode(client.cookies["okta_pkce"]))
+
+    response = client.get("/api/v1/auth/callback", params={"code": "auth-code", "state": login["state"]})
+    assert response.status_code == 200
+    assert response.json()["access_token"] == "token-123"
+    assert sent["code"] == "auth-code"
+    assert sent["code_verifier"] == cookie["code_verifier"]
+    assert sent["grant_type"] == "authorization_code"
+
+
+def test_protected_route_needs_token(client):
+    """Cart, profile and checkout routes return 401 without a token."""
+    assert client.get("/api/v1/cart").status_code == 401
+    assert client.post("/api/v1/orders/checkout", json={}).status_code == 401
+
+
+def test_valid_okta_token_is_accepted(client, okta_keys):
+    """A correctly signed token gives access and maps uid to customer_id."""
+    token = make_token(okta_keys)
+    response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+    assert response.json()["customer_id"] == "okta-user-1"
+    assert response.json()["email"] == "riya@example.com"
+
+
+def test_expired_token_is_rejected(client, okta_keys):
+    """An expired token returns 401."""
+    token = make_token(okta_keys, exp=int(time.time()) - 60)
+    response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
+
+
+def test_wrong_audience_is_rejected(client, okta_keys):
+    """A token issued for another API returns 401."""
+    token = make_token(okta_keys, aud="api://other")
+    response = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
+
+
+def bearer(token: str) -> dict:
+    """Build the Authorization header for a token.
+
+    Args:
+        token: The access token.
+
+    Returns:
+        dict: The header.
+    """
+    return {"Authorization": f"Bearer {token}"}
+
+
+def test_customer_routes_need_customer_scope(client, okta_keys):
+    """A valid token without fashion.customer gets 403 insufficient_scope."""
+    token = make_token(okta_keys, scp=["openid", "profile", "email"])
+    response = client.get("/api/v1/cart", headers=bearer(token))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "insufficient_scope"
+    assert response.json()["error"]["details"]["required_scope"] == "fashion.customer"
+    assert 'error="insufficient_scope"' in response.headers["WWW-Authenticate"]
+
+    assert client.get("/api/v1/auth/me", headers=bearer(token)).status_code == 200
+    assert client.get("/api/v1/cart", headers=bearer(make_token(okta_keys))).status_code == 200
+
+
+def test_admin_route_needs_admin_scope_and_group(client, okta_keys):
+    """Admin routes need both the fashion.admin scope and the admin group."""
+    payload = {"name": "Women"}
+    admin_scopes = ["openid", "fashion.customer", "fashion.admin"]
+
+    customer_token = make_token(okta_keys)
+    response = client.post("/api/v1/categories", json=payload, headers=bearer(customer_token))
+    assert response.json()["error"]["code"] == "insufficient_scope"
+
+    group_without_scope = make_token(okta_keys, groups=["FashionStoreAdmins"])
+    response = client.post("/api/v1/categories", json=payload, headers=bearer(group_without_scope))
+    assert response.status_code == 403
+    assert response.json()["error"]["details"]["required_scope"] == "fashion.admin"
+
+    scope_without_group = make_token(okta_keys, scp=admin_scopes)
+    response = client.post("/api/v1/categories", json=payload, headers=bearer(scope_without_group))
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "forbidden"
+
+    real_admin = make_token(okta_keys, scp=admin_scopes, groups=["FashionStoreAdmins"])
+    response = client.post("/api/v1/categories", json=payload, headers=bearer(real_admin))
+    assert response.status_code == 201
+
+
+def test_login_asks_for_admin_scope_only_when_requested(client):
+    """The admin login link adds fashion.admin; the normal one does not."""
+    normal = parse_qs(urlparse(client.get("/api/v1/auth/login").json()["authorization_url"]).query)
+    admin = parse_qs(urlparse(client.get("/api/v1/auth/login?admin=true").json()["authorization_url"]).query)
+    assert "fashion.customer" in normal["scope"][0].split()
+    assert "fashion.admin" not in normal["scope"][0].split()
+    assert "fashion.admin" in admin["scope"][0].split()
