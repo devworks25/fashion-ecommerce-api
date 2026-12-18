@@ -103,6 +103,7 @@
                   "if (pm.response.code < 300) {",
                   "    var data = pm.response.json();",
                   "    pm.environment.set(\"oauth_state\", data.state);",
+                  "    pm.environment.set(\"code_verifier\", data.code_verifier);",
                   "}",
                   "console.log(\"Open this URL in a browser:\", pm.response.json().authorization_url);"
                 ]

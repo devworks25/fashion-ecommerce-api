@@ -13,6 +13,23 @@ from app.product.schemas import (
     SortDirection,
 )
 
+def list_products(limit: PageLimit = 10, next_token: str | None = None) -> ProductListResponse:
+    """List all products, one page at a time.
+
+    To get the next page, call again with the ``next_token`` of the last answer.
+    There are no more products when ``next_token`` is empty.
+
+    Args:
+        limit: Products per page (1-100).
+        next_token: Token from the previous page.
+
+    Returns:
+        ProductListResponse: One page of products and the token for the next page.
+    """
+    filters = ProductFilters(limit=limit, next_token=next_token)
+    return product_service.list_products(filters)
+
+
 def search_products(
     category_id: str | None = None,
     size: str | None = None,
@@ -93,6 +110,6 @@ def register(mcp: FastMCP) -> None:
     """
     register_tool_group(
         mcp,
-        read_tools=[search_products, get_product],
+        read_tools=[list_products, search_products, get_product],
         add_tools=[admin_create_product],
     )

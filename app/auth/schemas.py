@@ -11,6 +11,7 @@ class LoginResponse(BaseModel):
     authorization_url: str = Field(description="Open this URL in the browser to log in with Okta.")
     state: str = Field(description="Random value that must come back unchanged on the callback.")
     code_challenge_method: str = "S256"
+    code_verifier: str = Field(description="PKCE verifier. Needed to exchange the code with POST /auth/token.")
 
 
 class TokenExchangeRequest(BaseModel):

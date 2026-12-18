@@ -13,6 +13,7 @@ from app.core.exceptions import AuthenticationError
 # Any tool not listed here needs a login, so a new tool is protected by default.
 PUBLIC_TOOLS = [
     "list_categories",
+    "list_products",
     "search_products",
     "get_product",
     "check_product_stock",

@@ -196,3 +196,21 @@ def test_environment_token_is_not_used_over_http(monkeypatch, okta_keys):
     use_mcp_token(monkeypatch, make_token(okta_keys))
     monkeypatch.setattr(common, "is_http_request", lambda: True)
     assert "needs login" in call_and_get_error("view_cart", {})
+
+
+def test_list_products_returns_pages_of_ten():
+    """Products come ten at a time, and the token gives the next page."""
+    admin_client = make_client_for(ADMIN)
+    for number in range(12):
+        create_sample_product(admin_client, price=1000.0 + number)
+
+    first = run_async(call_tool("list_products", {})).structured_content
+    second = run_async(call_tool("list_products", {"next_token": first["next_token"]})).structured_content
+
+    assert len(first["items"]) == 10
+    assert len(second["items"]) == 2
+    assert second["next_token"] is None
+    product_ids = set()
+    for product in first["items"] + second["items"]:
+        product_ids.add(product["product_id"])
+    assert len(product_ids) == 12

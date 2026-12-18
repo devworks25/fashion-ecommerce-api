@@ -8,7 +8,7 @@ from fastapi import APIRouter, Cookie, Depends, Query, Response
 from fastapi.responses import RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 
-from app.auth import service
+from app.auth import login_store, service
 from app.auth.dependencies import bearer_scheme, get_token_customer
 from app.auth.schemas import (
     CurrentCustomer,
@@ -37,8 +37,8 @@ def start_login(
 ):
     """Create a PKCE verifier and challenge and return the Okta login URL.
 
-    The verifier and state are kept in a short lived HttpOnly cookie so the
-    callback can finish the login without any server side session store.
+    The verifier and state are kept in a short lived HttpOnly cookie, and also on
+    the server so the callback works when another client opens the login URL.
 
     Args:
         response: Response used to set the PKCE cookie.
@@ -46,7 +46,7 @@ def start_login(
         admin: When true, the admin scope is requested too.
 
     Returns:
-        LoginResponse | RedirectResponse: The login URL or a redirect to it.
+        LoginResponse | RedirectResponse: The login URL and code verifier, or a redirect to Okta.
     """
     settings = get_settings()
     code_verifier = service.generate_code_verifier()
@@ -54,6 +54,8 @@ def start_login(
     nonce = service.generate_random_state()
     code_challenge = service.create_code_challenge(code_verifier)
     authorization_url = service.build_authorization_url(state, code_challenge, nonce, admin)
+
+    login_store.save_code_verifier(state, code_verifier)
 
     cookie_json = json.dumps({"state": state, "code_verifier": code_verifier})
     cookie_value = base64.urlsafe_b64encode(cookie_json.encode("utf-8")).decode("ascii")
@@ -73,7 +75,28 @@ def start_login(
         return redirect_response
 
     response.set_cookie(**cookie_options)
-    return LoginResponse(authorization_url=authorization_url, state=state)
+    return LoginResponse(authorization_url=authorization_url, state=state, code_verifier=code_verifier)
+
+
+def read_cookie_verifier(cookie_value: str | None, state: str) -> str | None:
+    """Read the verifier from the PKCE cookie, if the cookie belongs to this login.
+
+    Args:
+        cookie_value: The cookie set by the login endpoint, or None.
+        state: The state Okta returned.
+
+    Returns:
+        str | None: The verifier, or None when the cookie is missing, broken or for another login.
+    """
+    if not cookie_value:
+        return None
+    try:
+        saved = json.loads(base64.urlsafe_b64decode(cookie_value.encode("ascii")))
+    except (binascii.Error, ValueError):
+        return None
+    if saved.get("state") != state:
+        return None
+    return saved.get("code_verifier")
 
 
 @router.get("/callback", response_model=PostLoginResponse, summary="Okta redirect callback")
@@ -99,24 +122,18 @@ def handle_callback(
         PostLoginResponse: The Okta tokens and the store profile.
 
     Raises:
-        AuthenticationError: If Okta returned an error or the state is wrong.
+        AuthenticationError: If Okta returned an error or the state is unknown.
     """
     if error:
         raise AuthenticationError(error_description or "Okta login failed.", details={"okta_error": error})
     if not code or not state:
         raise AuthenticationError("Missing code or state in the callback.")
-    if not okta_pkce:
-        raise AuthenticationError("Login session expired. Please start the login again.")
+    saved_verifier = login_store.take_code_verifier(state)
+    code_verifier = read_cookie_verifier(okta_pkce, state) or saved_verifier
+    if not code_verifier:
+        raise AuthenticationError("Login session expired or state does not match. Please start the login again.")
 
-    try:
-        saved = json.loads(base64.urlsafe_b64decode(okta_pkce.encode("ascii")))
-    except (binascii.Error, ValueError) as decode_error:
-        raise AuthenticationError("Login session is not valid. Please log in again.") from decode_error
-
-    if saved.get("state") != state:
-        raise AuthenticationError("State does not match. Please start the login again.")
-
-    tokens = service.exchange_code_for_tokens(code, saved["code_verifier"])
+    tokens = service.exchange_code_for_tokens(code, code_verifier)
     response.delete_cookie(PKCE_COOKIE_NAME, path="/api/v1/auth")
     return service.build_post_login_response(tokens)
 

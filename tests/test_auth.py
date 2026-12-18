@@ -9,6 +9,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 
 from app.auth import service
+from app.auth.schemas import TokenResponse
 from tests.conftest import make_token
 
 
@@ -239,3 +240,29 @@ def test_logout_needs_token(client):
     """Logout without an access token returns 401."""
     response = client.post("/api/v1/auth/logout", json={})
     assert response.status_code == 401
+
+
+def test_login_returns_the_code_verifier(client):
+    """The returned verifier matches the challenge sent to Okta."""
+    body = client.get("/api/v1/auth/login").json()
+    query = parse_qs(urlparse(body["authorization_url"]).query)
+    assert service.create_code_challenge(body["code_verifier"]) == query["code_challenge"][0]
+
+
+def test_callback_works_without_the_cookie(client, okta_keys, monkeypatch):
+    """A login started elsewhere, for example in Postman, finishes once in the browser."""
+    body = client.get("/api/v1/auth/login").json()
+    used_verifiers = []
+
+    def fake_exchange(code: str, code_verifier: str) -> TokenResponse:
+        """Record the verifier and return tokens without calling Okta."""
+        used_verifiers.append(code_verifier)
+        return TokenResponse(access_token=make_token(okta_keys), expires_in=3600)
+
+    monkeypatch.setattr(service, "exchange_code_for_tokens", fake_exchange)
+    client.cookies.clear()
+    params = {"code": "abc", "state": body["state"]}
+
+    assert client.get("/api/v1/auth/callback", params=params).status_code == 200
+    assert used_verifiers == [body["code_verifier"]]
+    assert client.get("/api/v1/auth/callback", params=params).status_code == 401

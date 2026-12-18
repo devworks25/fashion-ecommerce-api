@@ -277,7 +277,7 @@ functions as the REST routes, so the business rules are identical.
 
 | Tool | Auth |
 |---|---|
-| `list_categories`, `search_products`, `get_product`, `check_product_stock` | Public |
+| `list_categories`, `list_products`, `search_products`, `get_product`, `check_product_stock` | Public |
 | `view_cart`, `add_to_cart`, `update_cart_item`, `remove_from_cart` | Customer |
 | `get_my_profile`, `create_my_profile`, `add_shipping_address` | Customer |
 | `checkout`, `list_my_orders`, `get_my_order`, `cancel_my_order` | Customer |
