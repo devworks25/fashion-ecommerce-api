@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "152ff33f-4ca5-4285-9b22-6763c91a8228",
     "name": "Fashion Store API",
-    "description": "FastAPI + DynamoDB fashion store with Okta PKCE auth.\n\n**Setup**\n1. Import the *Fashion Store - Local* environment and select it.\n2. Put a customer Okta token (scope `fashion.customer`) in `access_token` and an admin token (scope `fashion.admin`, user in the `FashionStoreAdmins` group) in `admin_access_token`. See folder *01 Auth*.\n3. Run the folders in order (02 \u2192 11), or the whole collection with the Runner. Ids such as `category_id`, `product_id`, `sku`, `address_id` and `order_id` are saved automatically.\n\nPublic requests send no token, customer requests use `access_token`, admin requests use `admin_access_token`.",
+    "description": "FastAPI + DynamoDB fashion store with Okta PKCE auth.\n\n**Setup**\n1. Import the *Fashion Store - Local* environment and select it.\n2. Put a customer Okta token (scope `fashion.customer`) in `access_token` and an admin token (scope `fashion.admin`, user in the `FashionStoreAdmins` group) in `admin_access_token`. See folder *01 Auth*.\n3. Run the folders in order (02 \u2192 11, then 12 Logout last), or the whole collection with the Runner. Ids such as `category_id`, `product_id`, `sku`, `address_id` and `order_id` are saved automatically.\n\nPublic requests send no token, customer requests use `access_token`, admin requests use `admin_access_token`.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -62,7 +62,7 @@
     },
     {
       "name": "01 Auth (Okta PKCE)",
-      "description": "Get Okta access tokens for the protected requests.\n\n- Customer requests need the `fashion.customer` scope \u2192 `access_token`.\n- Admin requests need the `fashion.admin` scope and the `FashionStoreAdmins` group \u2192 `admin_access_token`.\n\nEasiest: open **Get customer token** / **Get admin token** \u2192 Authorization tab \u2192 *Get New Access Token*, then copy the token into the environment.\n\nBrowser flow: open `{{base_url}}/api/v1/auth/login?redirect=true` (customer) or `{{base_url}}/api/v1/auth/login?redirect=true&admin=true` (admin); the callback page shows the tokens.",
+      "description": "Get Okta access tokens for the protected requests.\n\n- Customer requests need the `fashion.customer` scope \u2192 `access_token`.\n- Admin requests need the `fashion.admin` scope and the `FashionStoreAdmins` group \u2192 `admin_access_token`.\n\nEasiest: open **Get customer token** / **Get admin token** \u2192 Authorization tab \u2192 *Get New Access Token*, then copy the token into the environment.\n\nBrowser flow: open `{{base_url}}/api/v1/auth/login?redirect=true` (customer) or `{{base_url}}/api/v1/auth/login?redirect=true&admin=true` (admin); the callback page shows the tokens.\n\n**After login** the callback and *Exchange code + verifier* return the tokens plus `customer_id`, `is_admin`, `profile_created` and `customer` (the store profile). The profile is created on the first login from the Okta ID token, so you can shop right away.\n\nTo log out, run folder *12 Logout* last.",
       "item": [
         {
           "name": "Start login (get Okta URL)",
@@ -316,7 +316,7 @@
                 "token"
               ]
             },
-            "description": "For mobile/SPA clients that create their own PKCE verifier. Saves `access_token` and `refresh_token`.",
+            "description": "For apps that run PKCE themselves. Returns the Okta tokens plus the store profile (`customer`), creating it on the first login. Saves `access_token`, `refresh_token`, `id_token` and `customer_id`.",
             "auth": {
               "type": "noauth"
             },
@@ -343,6 +343,13 @@
                   "    var data = pm.response.json();",
                   "    pm.environment.set(\"access_token\", data.access_token);",
                   "    pm.environment.set(\"refresh_token\", data.refresh_token || pm.environment.get('refresh_token'));",
+                  "    pm.environment.set(\"id_token\", data.id_token || pm.environment.get('id_token'));",
+                  "    pm.environment.set(\"customer_id\", data.customer_id);",
+                  "    pm.test(\"Login returns the store profile\", function () {",
+                  "        pm.expect(data.customer).to.be.an(\"object\");",
+                  "        pm.expect(data.customer.customer_id).to.eql(data.customer_id);",
+                  "    });",
+                  "    console.log(\"Profile created on this login:\", data.profile_created);",
                   "}"
                 ]
               }
@@ -402,6 +409,7 @@
                   "    var data = pm.response.json();",
                   "    pm.environment.set(\"access_token\", data.access_token);",
                   "    pm.environment.set(\"refresh_token\", data.refresh_token || pm.environment.get('refresh_token'));",
+                  "    pm.environment.set(\"id_token\", data.id_token || pm.environment.get('id_token'));",
                   "}"
                 ]
               }
@@ -3679,6 +3687,60 @@
               }
             }
           ]
+        },
+        {
+          "name": "Logout without token \u2192 401",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", function () {",
+                  "    pm.response.to.have.status(401);",
+                  "});"
+                ]
+              }
+            }
+          ]
         }
       ]
     },
@@ -3816,6 +3878,139 @@
                 "exec": [
                   "pm.test(\"Status is 204\", function () {",
                   "    pm.response.to.have.status(204);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "12 Logout",
+      "description": "Run last. Revokes the refresh and access tokens at Okta and returns `logout_url`. Open `logout_url` in the browser to end the Okta session too.\n\nNeeds `OKTA_POST_LOGOUT_REDIRECT_URI` in `.env`, and the same URL in the Okta app's Sign-out redirect URIs.\n\nNote: the API checks access tokens locally with Okta's keys, so a revoked access token keeps working until it expires. The revoked refresh token cannot get new ones.",
+      "item": [
+        {
+          "name": "Log out",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/logout",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "logout"
+              ]
+            },
+            "description": "Send the access token in the header and the refresh and ID tokens in the body.",
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{access_token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"{{refresh_token}}\",\n  \"id_token\": \"{{id_token}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 200\", function () {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "if (pm.response.code < 300) {",
+                  "    var data = pm.response.json();",
+                  "    pm.test(\"Access token was revoked\", function () {",
+                  "        pm.expect(data.revoked).to.include(\"access_token\");",
+                  "    });",
+                  "    pm.environment.set(\"access_token\", \"\");",
+                  "    pm.environment.set(\"refresh_token\", \"\");",
+                  "    pm.environment.set(\"id_token\", \"\");",
+                  "    if (data.logout_url) {",
+                  "        console.log(\"Open this URL in the browser to end the Okta session:\", data.logout_url);",
+                  "    }",
+                  "}"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Refresh after logout \u2192 401",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/auth/refresh",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "auth",
+                "refresh"
+              ]
+            },
+            "description": "Paste the old refresh token in the body to check Okta no longer accepts it.",
+            "auth": {
+              "type": "noauth"
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"refresh_token\": \"paste-the-old-refresh-token\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test(\"Status is 401\", function () {",
+                  "    pm.response.to.have.status(401);",
                   "});"
                 ]
               }

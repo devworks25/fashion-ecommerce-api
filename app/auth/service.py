@@ -10,9 +10,10 @@ from urllib.parse import urlencode
 import httpx
 from jose import JWTError, jwt
 
-from app.auth.schemas import CurrentCustomer, TokenResponse
+from app.auth.schemas import CurrentCustomer, LogoutResponse, PostLoginResponse, TokenResponse
 from app.core.config import get_settings
 from app.core.exceptions import AuthenticationError, InsufficientScopeError, PermissionDeniedError
+from app.customer.service import get_or_create_customer
 
 HTTP_TIMEOUT_SECONDS = 10.0
 
@@ -367,3 +368,130 @@ def ensure_admin_access(customer: CurrentCustomer) -> CurrentCustomer:
     if not customer.is_admin:
         raise PermissionDeniedError("This action needs store admin access.")
     return customer
+
+
+def read_id_token_claims(id_token: str | None) -> dict:
+    """Read the claims of the ID token that came back with the access token.
+
+    The ID token came straight from the Okta token endpoint over HTTPS, so
+    its claims are only read here, not used for access decisions.
+
+    Args:
+        id_token: The raw ID token, or None.
+
+    Returns:
+        dict: The claims, or an empty dict when there is no readable token.
+    """
+    if not id_token:
+        return {}
+    try:
+        return jwt.get_unverified_claims(id_token)
+    except JWTError:
+        return {}
+
+
+def build_post_login_response(tokens: TokenResponse) -> PostLoginResponse:
+    """Verify the new access token and add the store profile to the tokens.
+
+    The profile is created on first login from the ID token claims, so the
+    user can shop right away without calling POST /customers/me.
+
+    Args:
+        tokens: Tokens returned by Okta.
+
+    Returns:
+        PostLoginResponse: The tokens, who the user is, and their profile.
+    """
+    customer = authenticate_token(tokens.access_token)
+    id_claims = read_id_token_claims(tokens.id_token)
+
+    profile = None
+    profile_created = False
+    if has_scope(customer, get_settings().okta_customer_scope):
+        profile, profile_created = get_or_create_customer(customer, id_claims)
+
+    return PostLoginResponse(
+        **tokens.model_dump(),
+        customer_id=customer.customer_id,
+        email=customer.email or id_claims.get("email"),
+        scopes=customer.scopes,
+        is_admin=customer.is_admin,
+        profile_created=profile_created,
+        customer=profile,
+    )
+
+
+def revoke_token(token: str, token_type_hint: str) -> None:
+    """Revoke an access or refresh token at Okta.
+
+    Args:
+        token: The token to revoke.
+        token_type_hint: "access_token" or "refresh_token".
+
+    Raises:
+        AuthenticationError: If Okta rejects the request or cannot be reached.
+    """
+    settings = get_settings()
+    form_data = {
+        "token": token,
+        "token_type_hint": token_type_hint,
+        "client_id": settings.okta_client_id,
+    }
+    if settings.okta_client_secret:
+        form_data["client_secret"] = settings.okta_client_secret
+
+    try:
+        response = httpx.post(
+            settings.okta_revoke_url,
+            data=form_data,
+            headers={"Accept": "application/json"},
+            timeout=HTTP_TIMEOUT_SECONDS,
+        )
+    except httpx.HTTPError as error:
+        raise AuthenticationError("Could not reach Okta to log out. Please try again.") from error
+
+    if response.status_code != 200:
+        body = response.json() if response.content else {}
+        message = body.get("error_description", "Okta could not revoke the token.")
+        raise AuthenticationError(message, details={"okta_error": body.get("error")})
+
+
+def build_logout_url(id_token: str) -> str:
+    """Build the Okta URL that ends the user's browser session.
+
+    Args:
+        id_token: The ID token from the login.
+
+    Returns:
+        str: The Okta logout URL.
+    """
+    settings = get_settings()
+    params = {"id_token_hint": id_token}
+    if settings.okta_post_logout_redirect_uri:
+        params["post_logout_redirect_uri"] = settings.okta_post_logout_redirect_uri
+    return f"{settings.okta_logout_url}?{urlencode(params)}"
+
+
+def logout(access_token: str, refresh_token: str | None, id_token: str | None) -> LogoutResponse:
+    """Revoke the user's tokens at Okta and give back the browser logout URL.
+
+    Args:
+        access_token: The current access token.
+        refresh_token: The refresh token, if the client has one.
+        id_token: The ID token, if the client has one.
+
+    Returns:
+        LogoutResponse: What was revoked and the Okta logout URL.
+    """
+    revoked = []
+    if refresh_token:
+        revoke_token(refresh_token, "refresh_token")
+        revoked.append("refresh_token")
+
+    revoke_token(access_token, "access_token")
+    revoked.append("access_token")
+
+    logout_url = None
+    if id_token:
+        logout_url = build_logout_url(id_token)
+    return LogoutResponse(revoked=revoked, logout_url=logout_url)

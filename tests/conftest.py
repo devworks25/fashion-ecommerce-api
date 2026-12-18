@@ -28,6 +28,9 @@ os.environ["OKTA_SCOPES"] = "openid profile email offline_access fashion.custome
 os.environ["GATEWAY_PUBLIC_URL"] = "http://localhost:8000"
 os.environ["GATEWAY_LOGIN_SCOPES"] = ""
 os.environ["GATEWAY_LOGIN_PROMPT"] = "login"
+os.environ["GATEWAY_MCP_REQUIRE_LOGIN"] = "true"
+os.environ["GATEWAY_RATE_LIMIT_REQUESTS"] = "120"
+os.environ["MCP_ACCESS_TOKEN"] = ""
 
 from app.auth.dependencies import get_token_customer  # noqa: E402
 from app.auth.schemas import CurrentCustomer  # noqa: E402

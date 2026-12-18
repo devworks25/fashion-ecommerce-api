@@ -277,3 +277,65 @@ def delete_address(customer_id: str, address_id: str) -> CustomerResponse:
     if removed.get("is_default") and remaining:
         make_only_default(remaining, remaining[0]["address_id"])
     return save_address_list(customer, remaining)
+
+
+def build_names_from_claims(id_claims: dict, email: str) -> tuple[str, str]:
+    """Pick first and last name from the Okta ID token claims.
+
+    Falls back to the full ``name`` claim, then to the part of the email
+    before the @, so a profile can always be created.
+
+    Args:
+        id_claims: Claims from the Okta ID token (may be empty).
+        email: The customer's email.
+
+    Returns:
+        tuple[str, str]: First name and last name.
+    """
+    first_name = id_claims.get("given_name")
+    last_name = id_claims.get("family_name")
+
+    if not first_name:
+        full_name = str(id_claims.get("name") or "").strip()
+        if full_name:
+            name_parts = full_name.split(" ", 1)
+            first_name = name_parts[0]
+            if not last_name and len(name_parts) > 1:
+                last_name = name_parts[1]
+
+    if not first_name:
+        first_name = email.split("@")[0]
+    if not last_name:
+        last_name = "-"
+    return first_name[:60], last_name[:60]
+
+
+def get_or_create_customer(current: CurrentCustomer, id_claims: dict) -> tuple[CustomerResponse | None, bool]:
+    """Return the customer's profile, creating it on first login.
+
+    Args:
+        current: The logged in customer from the access token.
+        id_claims: Claims from the Okta ID token, used for the name and email.
+
+    Returns:
+        tuple[CustomerResponse | None, bool]: The profile (None when no email
+        is known) and True when the profile was created now.
+    """
+    item = repository.find_customer_by_id(current.customer_id)
+    if item is not None:
+        return build_customer_response(item), False
+
+    email = current.email or id_claims.get("email")
+    if not email:
+        return None, False
+
+    first_name, last_name = build_names_from_claims(id_claims, email)
+    data = CustomerCreate(first_name=first_name, last_name=last_name, email=email)
+    try:
+        profile = register_customer(current, data)
+    except ConflictError:
+        item = repository.find_customer_by_id(current.customer_id)
+        if item is None:
+            raise
+        return build_customer_response(item), False
+    return profile, True

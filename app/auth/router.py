@@ -6,12 +6,16 @@ import json
 
 from fastapi import APIRouter, Cookie, Depends, Query, Response
 from fastapi.responses import RedirectResponse
+from fastapi.security import HTTPAuthorizationCredentials
 
 from app.auth import service
-from app.auth.dependencies import get_token_customer
+from app.auth.dependencies import bearer_scheme, get_token_customer
 from app.auth.schemas import (
     CurrentCustomer,
     LoginResponse,
+    LogoutRequest,
+    LogoutResponse,
+    PostLoginResponse,
     RefreshTokenRequest,
     TokenExchangeRequest,
     TokenResponse,
@@ -72,7 +76,7 @@ def start_login(
     return LoginResponse(authorization_url=authorization_url, state=state)
 
 
-@router.get("/callback", response_model=TokenResponse, summary="Okta redirect callback")
+@router.get("/callback", response_model=PostLoginResponse, summary="Okta redirect callback")
 def handle_callback(
     response: Response,
     code: str | None = None,
@@ -92,7 +96,7 @@ def handle_callback(
         okta_pkce: The PKCE cookie set by the login endpoint.
 
     Returns:
-        TokenResponse: The Okta tokens.
+        PostLoginResponse: The Okta tokens and the store profile.
 
     Raises:
         AuthenticationError: If Okta returned an error or the state is wrong.
@@ -114,10 +118,10 @@ def handle_callback(
 
     tokens = service.exchange_code_for_tokens(code, saved["code_verifier"])
     response.delete_cookie(PKCE_COOKIE_NAME, path="/api/v1/auth")
-    return tokens
+    return service.build_post_login_response(tokens)
 
 
-@router.post("/token", response_model=TokenResponse, summary="Exchange code + verifier (native apps)")
+@router.post("/token", response_model=PostLoginResponse, summary="Exchange code + verifier (native apps)")
 def exchange_token(request: TokenExchangeRequest):
     """Exchange a code for tokens when the client app made its own PKCE verifier.
 
@@ -127,9 +131,10 @@ def exchange_token(request: TokenExchangeRequest):
         request: The code, verifier and redirect URI.
 
     Returns:
-        TokenResponse: The Okta tokens.
+        PostLoginResponse: The Okta tokens and the store profile.
     """
-    return service.exchange_code_for_tokens(request.code, request.code_verifier, request.redirect_uri)
+    tokens = service.exchange_code_for_tokens(request.code, request.code_verifier, request.redirect_uri)
+    return service.build_post_login_response(tokens)
 
 
 @router.post("/refresh", response_model=TokenResponse, summary="Refresh tokens")
@@ -156,3 +161,31 @@ def read_current_user(customer: CurrentCustomer = Depends(get_token_customer)):
         CurrentCustomer: The verified identity.
     """
     return customer
+
+
+@router.post("/logout", response_model=LogoutResponse, summary="Log out")
+def logout(
+    request: LogoutRequest,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+):
+    """Log out: revoke the tokens at Okta and return the Okta logout URL.
+
+    Send the access token in the Authorization header. Send the refresh token
+    so it cannot get new access tokens, and the ID token to also end the Okta
+    browser session.
+
+    Args:
+        request: The refresh token and ID token to end.
+        credentials: The Bearer access token.
+
+    Returns:
+        LogoutResponse: What was revoked and the Okta logout URL.
+
+    Raises:
+        AuthenticationError: If the access token is missing or not valid.
+    """
+    if credentials is None or not credentials.credentials:
+        raise AuthenticationError("Please log in. A Bearer access token is required.")
+    access_token = credentials.credentials
+    service.authenticate_token(access_token)
+    return service.logout(access_token, request.refresh_token, request.id_token)

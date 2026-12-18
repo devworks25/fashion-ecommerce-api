@@ -21,6 +21,10 @@ class GatewaySettings(BaseSettings):
     # "login" makes Okta show its sign-in page every time. Empty reuses the browser's Okta session.
     login_prompt: str = "login"
 
+    # False lets anyone browse the catalog over MCP. Desktop clients then never start the login.
+    mcp_require_login: bool = True
+    rate_limit_requests: int = 120
+    rate_limit_seconds: int = 60
 
 @lru_cache
 def get_gateway_settings() -> GatewaySettings:

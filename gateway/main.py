@@ -1,6 +1,6 @@
-"""MCP gateway: the single public entry point, responsible for login.
+"""MCP gateway: the single public entry point.
 
-MCP requests need a valid Okta access token and are refused here otherwise.
+MCP requests pass an origin check, a rate limit and a login check before they are forwarded.
 REST requests are passed through, and the app checks them as before.
 Run with:  uvicorn gateway.main:app --port 8000
 """
@@ -14,9 +14,9 @@ from fastapi import FastAPI, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from app.auth.service import authenticate_token, ensure_customer_access
 from app.core.config import get_settings
 from app.core.exceptions import AuthenticationError, InsufficientScopeError, StoreError, build_error_body
+from gateway.access import AccessLevel, check_access, get_request_access
 from gateway.config import get_gateway_settings
 from gateway.oauth import (
     STATE_PREFIX,
@@ -29,6 +29,7 @@ from gateway.oauth import (
     start_authorization,
 )
 from gateway.proxy import create_backend_client, forward_request
+from gateway.rate_limit import RateLimiter
 
 logger = logging.getLogger(__name__)
 
@@ -61,20 +62,37 @@ def has_dot_segment(path: str) -> bool:
     return "." in segments or ".." in segments
 
 
-def check_login(authorization: str) -> None:
-    """Verify the Bearer token of an MCP request.
+def is_allowed_origin(origin: str | None) -> bool:
+    """Check the ``Origin`` header, which browsers send and desktop clients usually do not.
 
     Args:
-        authorization: The ``Authorization`` header value.
+        origin: The header value, or None.
+
+    Returns:
+        bool: True when the request may continue.
+    """
+    return origin is None or origin == get_public_url() or origin in get_settings().cors_origin_list
+
+
+def get_required_access(method: str, body: bytes) -> AccessLevel:
+    """Return the login an MCP request needs.
+
+    Args:
+        method: The HTTP method.
+        body: The request body.
+
+    Returns:
+        AccessLevel: The access needed.
 
     Raises:
-        AuthenticationError: If the token is missing or not valid.
-        InsufficientScopeError: If the token lacks the customer scope.
+        ValueError: If a POST body is not valid JSON.
     """
-    scheme, separator, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        raise AuthenticationError("Please log in. A Bearer access token is required.")
-    ensure_customer_access(authenticate_token(token.strip()))
+    required = AccessLevel.PUBLIC
+    if method == "POST":
+        required = get_request_access(body)
+    if get_gateway_settings().mcp_require_login:
+        required = max(required, AccessLevel.CUSTOMER)
+    return required
 
 
 def build_login_error(error: StoreError) -> JSONResponse:
@@ -87,18 +105,55 @@ def build_login_error(error: StoreError) -> JSONResponse:
         JSONResponse: The error with a ``WWW-Authenticate`` header.
     """
     metadata = f'resource_metadata="{get_public_url()}{METADATA_PATH}/mcp"'
-    challenge = f'Bearer {metadata}, scope="{get_settings().okta_customer_scope}"'
+    headers = None
+    if isinstance(error, AuthenticationError):
+        headers = {"WWW-Authenticate": f'Bearer {metadata}, scope="{get_settings().okta_customer_scope}"'}
     if isinstance(error, InsufficientScopeError):
         challenge = f'Bearer error="insufficient_scope", scope="{error.required_scope}", {metadata}'
+        headers = {"WWW-Authenticate": challenge}
     return JSONResponse(
         status_code=error.status_code,
         content=build_error_body(error.error_code, error.message),
-        headers={"WWW-Authenticate": challenge},
+        headers=headers,
     )
 
 
+async def check_mcp_request(request: Request, body: bytes) -> JSONResponse | None:
+    """Apply the origin, rate limit and login checks to one MCP request.
+
+    Args:
+        request: The incoming request.
+        body: The request body.
+
+    Returns:
+        JSONResponse | None: The refusal, or None when the request may be forwarded.
+    """
+    if not is_allowed_origin(request.headers.get("origin")):
+        message = "This origin is not allowed."
+        return JSONResponse(status_code=403, content=build_error_body("forbidden_origin", message))
+    # Browsers send OPTIONS without a token before the real request.
+    if request.method == "OPTIONS":
+        return None
+
+    client_host = request.client.host if request.client else "unknown"
+    if not request.app.state.rate_limiter.allow(client_host):
+        headers = {"Retry-After": str(get_gateway_settings().rate_limit_seconds)}
+        content = build_error_body("rate_limited", "Too many requests.")
+        return JSONResponse(status_code=429, content=content, headers=headers)
+
+    try:
+        required = get_required_access(request.method, body)
+    except (ValueError, RecursionError):
+        return JSONResponse(status_code=400, content=build_error_body("bad_request", "The body is not valid JSON."))
+    try:
+        await run_in_threadpool(check_access, request.headers.get("authorization", ""), required)
+    except StoreError as error:
+        return build_login_error(error)
+    return None
+
+
 async def handle_request(request: Request) -> Response:
-    """Check the login of one request and forward it to the app.
+    """Check one request and forward it to the app.
 
     Args:
         request: The incoming request.
@@ -114,16 +169,16 @@ async def handle_request(request: Request) -> Response:
     if path == get_callback_path() and request.query_params.get("state", "").startswith(STATE_PREFIX):
         return relay_callback(request)
 
-    if is_mcp_path(path) and request.method != "OPTIONS":
-        try:
-            await run_in_threadpool(check_login, request.headers.get("authorization", ""))
-        except StoreError as error:
-            return build_login_error(error)
+    body = await request.body()
+    if is_mcp_path(path):
+        refusal = await check_mcp_request(request, body)
+        if refusal:
+            return refusal
 
     # The app mounts MCP at "/mcp/", so send "/mcp" there directly instead of redirecting.
     backend_path = "/mcp/" if path == "/mcp" else path
     try:
-        return await forward_request(request.app.state.backend_client, request, backend_path, await request.body())
+        return await forward_request(request.app.state.backend_client, request, backend_path, body)
     except httpx.HTTPError:
         logger.exception("Backend request failed: %s", request.method)
         message = "The store is not available right now."
@@ -187,6 +242,8 @@ def create_gateway(
                       lifespan=manage_lifespan)
     gateway.state.backend_client = create_backend_client(get_gateway_settings().backend_url, backend_transport)
     gateway.state.okta_transport = okta_transport
+    settings = get_gateway_settings()
+    gateway.state.rate_limiter = RateLimiter(settings.rate_limit_requests, settings.rate_limit_seconds)
 
     for metadata_path in (METADATA_PATH, f"{METADATA_PATH}/mcp"):
         gateway.add_api_route(metadata_path, get_resource_metadata, methods=["GET"])

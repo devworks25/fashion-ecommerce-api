@@ -2,6 +2,8 @@
 
 from pydantic import BaseModel, Field
 
+from app.customer.schemas import CustomerResponse
+
 
 class LoginResponse(BaseModel):
     """Data the client needs to send the user to the Okta login page."""
@@ -45,3 +47,34 @@ class CurrentCustomer(BaseModel):
     groups: list[str] = Field(default_factory=list)
     scopes: list[str] = Field(default_factory=list)
     is_admin: bool = False
+
+
+class PostLoginResponse(TokenResponse):
+    """Tokens plus the store profile, returned right after login."""
+
+    customer_id: str = Field(description="Okta user id the profile is stored under.")
+    email: str | None = None
+    scopes: list[str] = Field(default_factory=list)
+    is_admin: bool = False
+    profile_created: bool = Field(default=False, description="True when the profile was created by this login.")
+    customer: CustomerResponse | None = Field(
+        default=None,
+        description="The store profile. Empty when the token has no customer scope or no email.",
+    )
+
+
+class LogoutRequest(BaseModel):
+    """Tokens to end when logging out. The access token comes from the header."""
+
+    refresh_token: str | None = Field(default=None, description="Refresh token to revoke so it cannot be used again.")
+    id_token: str | None = Field(default=None, description="ID token, used to end the Okta browser session.")
+
+
+class LogoutResponse(BaseModel):
+    """Result of a logout."""
+
+    revoked: list[str] = Field(default_factory=list, description="Token types that were revoked at Okta.")
+    logout_url: str | None = Field(
+        default=None,
+        description="Open this URL in the browser to end the Okta session too. Empty when no ID token was sent.",
+    )

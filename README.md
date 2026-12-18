@@ -28,7 +28,7 @@ app/
   order/
   shipping/          rates, delivery estimates, shipments, tracking
   store_config/      store rules in DynamoDB, cached reads, admin updates
-  mcp/               server.py (FastMCP setup), tools.py (store actions as MCP tools)
+  mcp/               server.py (FastMCP setup), tools/ (one module per domain), resources.py, prompts.py
 scripts/             create_tables.py, seed_data.py
 tests/               test_auth.py, test_product.py, test_order.py, test_shipping.py, test_store_config.py, test_mcp.py (moto mocked DynamoDB)
 postman/             Postman collection + local environment
@@ -257,6 +257,8 @@ Shipment:  LABEL_CREATED → IN_TRANSIT → OUT_FOR_DELIVERY → DELIVERED
 
 The gateway on port 8000 is the only public entry point. MCP requests need an Okta login; REST requests are
 passed to the app, which checks them as before. Keep the app private.
+For MCP the gateway also refuses unknown browser origins and allows 120 requests a minute per client
+address. Calling an admin tool makes the client log in again for the admin scope.
 
 Claude Desktop needs only this, and opens the Okta sign-in page itself:
 
@@ -285,6 +287,18 @@ functions as the REST routes, so the business rules are identical.
 
 Customer and admin tools read the Okta token from the MCP request's `Authorization: Bearer` header and
 need the same scopes as the REST API.
+
+Through the gateway every MCP request needs a login. Set `GATEWAY_MCP_REQUIRE_LOGIN=false` to make the
+public tools work without one (desktop clients then never start the login by themselves).
+
+`checkout` and `cancel_my_order` need `confirmed=true`, which the model sends after asking the user.
+
+| Resource | Auth |
+|---|---|
+| `store://rules`, `store://categories`, `store://products/{product_id}` | Public |
+| `store://orders/{order_id}` | Customer |
+
+Prompts: `find_outfit`, `review_and_checkout`, `track_my_order`.
 
 **Claude Code:**
 

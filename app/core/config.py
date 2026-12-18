@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     okta_client_id: str = "your-okta-client-id"
     okta_client_secret: str | None = None
     okta_redirect_uri: str = "http://localhost:8000/api/v1/auth/callback"
+    okta_post_logout_redirect_uri: str | None = None
     okta_audience: str = "api://fashion-store"
     okta_scopes: str = "openid profile email offline_access fashion.customer"
     okta_customer_scope: str = "fashion.customer"
@@ -100,6 +101,11 @@ class Settings(BaseSettings):
     def okta_logout_url(self) -> str:
         """Return the Okta logout endpoint URL."""
         return f"{self.okta_issuer}/v1/logout"
+
+    @property
+    def okta_revoke_url(self) -> str:
+        """Return the Okta token revocation endpoint URL."""
+        return f"{self.okta_issuer}/v1/revoke"
 
     @property
     def cors_origin_list(self) -> list[str]:

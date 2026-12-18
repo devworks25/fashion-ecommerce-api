@@ -44,14 +44,15 @@ def test_callback_rejects_wrong_state(client):
     assert response.json()["error"]["code"] == "unauthorized"
 
 
-def test_callback_exchanges_code_with_verifier(client, monkeypatch):
+def test_callback_exchanges_code_with_verifier(client, okta_keys, monkeypatch):
     """A valid callback sends the code and the stored verifier to Okta."""
     sent = {}
+    access_token = make_token(okta_keys)
 
     def fake_post(url, data, headers, timeout):
         """Pretend to be the Okta token endpoint."""
         sent.update(data)
-        return httpx.Response(200, json={"access_token": "token-123", "token_type": "Bearer", "expires_in": 3600})
+        return httpx.Response(200, json={"access_token": access_token, "token_type": "Bearer", "expires_in": 3600})
 
     monkeypatch.setattr(service.httpx, "post", fake_post)
     login = client.get("/api/v1/auth/login").json()
@@ -59,7 +60,7 @@ def test_callback_exchanges_code_with_verifier(client, monkeypatch):
 
     response = client.get("/api/v1/auth/callback", params={"code": "auth-code", "state": login["state"]})
     assert response.status_code == 200
-    assert response.json()["access_token"] == "token-123"
+    assert response.json()["access_token"] == access_token
     assert sent["code"] == "auth-code"
     assert sent["code_verifier"] == cookie["code_verifier"]
     assert sent["grant_type"] == "authorization_code"
@@ -150,3 +151,91 @@ def test_login_asks_for_admin_scope_only_when_requested(client):
     assert "fashion.customer" in normal["scope"][0].split()
     assert "fashion.admin" not in normal["scope"][0].split()
     assert "fashion.admin" in admin["scope"][0].split()
+
+
+def fake_okta_tokens(monkeypatch, access_token: str, id_token: str | None = None) -> None:
+    """Make the Okta token endpoint answer with the given tokens.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        access_token: Access token Okta should return.
+        id_token: ID token Okta should return.
+    """
+    body = {"access_token": access_token, "token_type": "Bearer", "expires_in": 3600}
+    if id_token:
+        body["id_token"] = id_token
+
+    def fake_post(url, data, headers, timeout):
+        """Pretend to be the Okta token endpoint."""
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(service.httpx, "post", fake_post)
+
+
+def test_first_login_creates_profile(client, okta_keys, monkeypatch):
+    """The first login creates the profile from the ID token and returns it."""
+    id_token = make_token(okta_keys, aud="test-client-id", given_name="Riya", family_name="Sharma", email="riya@example.com")
+    fake_okta_tokens(monkeypatch, make_token(okta_keys), id_token)
+    login = client.get("/api/v1/auth/login").json()
+
+    response = client.get("/api/v1/auth/callback", params={"code": "auth-code", "state": login["state"]})
+    body = response.json()
+    assert response.status_code == 200
+    assert body["customer_id"] == "okta-user-1"
+    assert body["profile_created"] is True
+    assert body["customer"]["first_name"] == "Riya"
+    assert body["customer"]["last_name"] == "Sharma"
+    assert body["customer"]["email"] == "riya@example.com"
+
+    profile = client.get("/api/v1/customers/me", headers=bearer(make_token(okta_keys)))
+    assert profile.status_code == 200
+    assert profile.json()["first_name"] == "Riya"
+
+
+def test_next_login_returns_existing_profile(client, okta_keys, monkeypatch):
+    """A second login returns the saved profile and does not create a new one."""
+    id_token = make_token(okta_keys, aud="test-client-id", given_name="Riya", family_name="Sharma")
+    fake_okta_tokens(monkeypatch, make_token(okta_keys), id_token)
+
+    first = client.post("/api/v1/auth/token", json={"code": "code-1", "code_verifier": "v" * 43})
+    second = client.post("/api/v1/auth/token", json={"code": "code-2", "code_verifier": "v" * 43})
+    assert first.json()["profile_created"] is True
+    assert second.json()["profile_created"] is False
+    assert second.json()["customer"]["created_at"] == first.json()["customer"]["created_at"]
+
+
+def test_login_without_customer_scope_has_no_profile(client, okta_keys, monkeypatch):
+    """Without the customer scope the tokens come back but no profile is made."""
+    fake_okta_tokens(monkeypatch, make_token(okta_keys, scp=["openid", "profile", "email"]))
+
+    response = client.post("/api/v1/auth/token", json={"code": "code-1", "code_verifier": "v" * 43})
+    assert response.status_code == 200
+    assert response.json()["customer"] is None
+    assert response.json()["profile_created"] is False
+
+
+def test_logout_revokes_tokens_and_returns_logout_url(client, okta_keys, monkeypatch):
+    """Logout revokes the refresh and access tokens and gives the Okta logout URL."""
+    revoked = []
+
+    def fake_post(url, data, headers, timeout):
+        """Pretend to be the Okta revoke endpoint."""
+        revoked.append((url, data["token_type_hint"], data["token"]))
+        return httpx.Response(200)
+
+    monkeypatch.setattr(service.httpx, "post", fake_post)
+    access_token = make_token(okta_keys)
+    body = {"refresh_token": "refresh-1", "id_token": "id-1"}
+
+    response = client.post("/api/v1/auth/logout", json=body, headers=bearer(access_token))
+    assert response.status_code == 200
+    assert response.json()["revoked"] == ["refresh_token", "access_token"]
+    assert response.json()["logout_url"].startswith("https://test.okta.com/oauth2/default/v1/logout?id_token_hint=id-1")
+    assert revoked[0] == ("https://test.okta.com/oauth2/default/v1/revoke", "refresh_token", "refresh-1")
+    assert revoked[1] == ("https://test.okta.com/oauth2/default/v1/revoke", "access_token", access_token)
+
+
+def test_logout_needs_token(client):
+    """Logout without an access token returns 401."""
+    response = client.post("/api/v1/auth/logout", json={})
+    assert response.status_code == 401

@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from gateway.config import get_gateway_settings
 from gateway.main import create_gateway
 from tests.conftest import make_token
 
@@ -82,3 +83,48 @@ def test_rest_api_works_through_the_gateway():
     client = TestClient(create_gateway(httpx.ASGITransport(app=app)))
     assert client.get("/api/v1/categories").status_code == 200
     assert client.get("/api/v1/cart").status_code == 401
+
+
+def build_tool_call(tool_name: str) -> dict:
+    """Build a JSON-RPC tool call.
+
+    Args:
+        tool_name: The tool to call.
+
+    Returns:
+        dict: The message.
+    """
+    return {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool_name, "arguments": {}}}
+
+
+def test_unknown_origin_is_refused(gateway_client, received):
+    """A web page from another site cannot call MCP."""
+    response = gateway_client.post("/mcp/", json={}, headers={"Origin": "https://evil.example"})
+    assert response.status_code == 403
+    assert received == []
+
+
+def test_too_many_requests_get_429(gateway_client):
+    """One client cannot call MCP without limit."""
+    gateway_client.app.state.rate_limiter.max_requests = 1
+    assert gateway_client.post("/mcp/", json={}).status_code == 401
+    response = gateway_client.post("/mcp/", json={})
+    assert response.status_code == 429
+    assert "Retry-After" in response.headers
+
+
+def test_admin_tool_asks_for_the_admin_scope(gateway_client, received, okta_keys):
+    """A customer calling an admin tool is told which scope to log in for."""
+    headers = {"Authorization": f"Bearer {make_token(okta_keys)}"}
+    response = gateway_client.post("/mcp/", json=build_tool_call("admin_restock"), headers=headers)
+    assert response.status_code == 403
+    assert 'scope="fashion.admin"' in response.headers["WWW-Authenticate"]
+    assert received == []
+
+
+def test_catalog_can_be_public(gateway_client, received, monkeypatch):
+    """With login not required, catalog tools work without a token and private tools do not."""
+    monkeypatch.setattr(get_gateway_settings(), "mcp_require_login", False)
+    assert gateway_client.post("/mcp/", json=build_tool_call("search_products")).status_code == 200
+    assert gateway_client.post("/mcp/", json=build_tool_call("view_cart")).status_code == 401
+    assert len(received) == 1
