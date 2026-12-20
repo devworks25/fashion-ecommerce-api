@@ -1,0 +1,69 @@
+{
+  "info": {
+    "name": "Fashion Store Admin Login",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "1. Send request 1 and open the link from the Postman Console in a browser.\n2. Sign in as an admin and copy access_token from the page.\n3. Paste it into the admin_access_token variable, save, and send request 2."
+  },
+  "variable": [
+    {
+      "key": "local_url",
+      "value": "http://localhost:8000"
+    },
+    {
+      "key": "admin_access_token",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Get admin login link",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{local_url}}/api/v1/admin/login?redirect=false"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+              "if (pm.response.code === 200) { console.log('Open this link: ' + pm.response.json().authorization_url); }"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Check the admin token",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{local_url}}/api/v1/auth/me",
+        "auth": {
+          "type": "bearer",
+          "bearer": [
+            {
+              "key": "token",
+              "value": "{{admin_access_token}}",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+              "pm.test('Token has the admin scope', function () { pm.expect(pm.response.json().scopes).to.include('fashion.admin'); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

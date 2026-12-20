@@ -5,6 +5,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.auth.admin_router import router as admin_auth_router
 from app.auth.router import router as auth_router
 from app.cart.router import router as cart_router
 from app.category.router import router as category_router
@@ -62,6 +63,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     app.include_router(auth_router, prefix=f"{API_PREFIX}/auth", tags=["Auth"])
+    app.include_router(admin_auth_router, prefix=f"{API_PREFIX}/admin", tags=["Admin Auth"])
     app.include_router(store_config_router, prefix=f"{API_PREFIX}/store-config", tags=["Store Config"])
     app.include_router(category_router, prefix=f"{API_PREFIX}/categories", tags=["Categories"])
     app.include_router(product_router, prefix=f"{API_PREFIX}/products", tags=["Products"])

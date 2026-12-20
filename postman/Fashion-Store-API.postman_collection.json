@@ -461,6 +461,35 @@
               }
             }
           ]
+        },
+        {
+          "name": "Admin login link (customer + admin scopes)",
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "GET",
+            "header": [
+              {
+                "key": "Accept",
+                "value": "application/json"
+              }
+            ],
+            "url": "{{base_url}}/api/v1/admin/login?redirect=false",
+            "description": "Send, open the link from the Postman Console in a private browser window, sign in as an admin, then copy access_token from the page into the admin_access_token variable."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Status is 200', function () { pm.response.to.have.status(200); });",
+                  "if (pm.response.code === 200) { console.log('Open this link: ' + pm.response.json().authorization_url); }"
+                ]
+              }
+            }
+          ]
         }
       ]
     },

@@ -4,7 +4,6 @@ import mcp_types
 from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 
-from app.cart import service as cart_service
 from app.mcp.tools.common import (
     PageLimit,
     client_can_confirm,
@@ -12,6 +11,7 @@ from app.mcp.tools.common import (
     get_mcp_admin,
     get_mcp_customer,
     register_tool_group,
+    uses_new_protocol,
 )
 from app.order import service as order_service
 from app.order.schemas import CheckoutRequest, OrderListResponse, OrderResponse, OrderStatus
@@ -71,24 +71,30 @@ async def checkout(
         ToolError: If the user has not confirmed.
     """
     customer = get_mcp_customer()
+    data = CheckoutRequest(address_id=address_id, shipping_method=shipping_method, notes=notes)
+    agreed_quote_id = None
     if client_can_confirm(ctx):
-        cart = cart_service.get_cart(customer.customer_id)
+        order = order_service.build_order(customer, data)
+        quote_id = order_service.build_quote_id(order)
+        item_count = order["item_count"]
         question = (
-            f"Place the order for {cart.item_count} item(s), subtotal {cart.subtotal} {cart.currency} "
-            f"plus {shipping_method.value} shipping?"
+            f"Place the order for {item_count} item(s), subtotal {float(order['subtotal'])} {order['currency']} "
+            f"plus {shipping_method.value} shipping, total {float(order['total'])} {order['currency']}?"
         )
-        answer = await confirm_with_user(ctx, question)
+        answer = await confirm_with_user(ctx, question, quote_id)
         if isinstance(answer, mcp_types.InputRequiredResult):
             return answer
         if not answer:
             raise ToolError("The user did not confirm, so no order was placed.")
+        # The newer protocol runs the tool again, so what the user saw comes back with the answer.
+        # A retry without it matches nothing.
+        agreed_quote_id = (ctx.request_state or "") if uses_new_protocol(ctx) else quote_id
     elif not confirmed:
         raise ToolError(
             "Show the user the cart and shipping fee, ask them to confirm, "
             "then call checkout again with confirmed=true."
         )
-    data = CheckoutRequest(address_id=address_id, shipping_method=shipping_method, notes=notes)
-    return order_service.checkout(customer, data)
+    return order_service.checkout(customer, data, agreed_quote_id)
 
 
 async def cancel_my_order(

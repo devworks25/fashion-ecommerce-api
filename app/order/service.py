@@ -9,6 +9,8 @@ deducted without an order, and an order is never created without stock.
 SHIPPED, DELIVERED and RETURNED are set by the shipping module.
 """
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -92,15 +94,29 @@ def resolve_shipping_address(customer_id: str, data: CheckoutRequest) -> dict:
     return AddressBase(**address.model_dump()).model_dump()
 
 
-def checkout(current: CurrentCustomer, data: CheckoutRequest) -> OrderResponse:
-    """Place an order from the logged in customer's cart.
+def build_quote_id(order: dict) -> str:
+    """Fingerprint what a customer agrees to: items, prices, total and destination.
+
+    Args:
+        order: An order record made by ``build_order``.
+
+    Returns:
+        str: A hash that changes when any of those values change.
+    """
+    lines = sorted([line["sku"], line["quantity"], str(line["unit_price"])] for line in order["items"])
+    agreed = [lines, str(order["total"]), order["currency"], order["shipping_method"], order["shipping_address"]]
+    return hashlib.sha256(json.dumps(agreed, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def build_order(current: CurrentCustomer, data: CheckoutRequest) -> dict:
+    """Build the order for the current cart without saving it.
 
     Args:
         current: The logged in customer (token already verified).
         data: Address, shipping method and notes.
 
     Returns:
-        OrderResponse: The created order.
+        dict: The order record, ready to save.
 
     Raises:
         BadRequestError: If the cart is empty or no address is available.
@@ -180,6 +196,37 @@ def checkout(current: CurrentCustomer, data: CheckoutRequest) -> OrderResponse:
         "updated_at": now,
     }
 
+    return order
+
+
+def checkout(current: CurrentCustomer, data: CheckoutRequest, expected_quote_id: str | None = None) -> OrderResponse:
+    """Place an order from the logged in customer's cart.
+
+    Args:
+        current: The logged in customer (token already verified).
+        data: Address, shipping method and notes.
+        expected_quote_id: ``build_quote_id`` of what the customer confirmed. When
+            given, the order is placed only if it still matches.
+
+    Returns:
+        OrderResponse: The created order.
+
+    Raises:
+        BadRequestError: If the cart is empty or no address is available.
+        OutOfStockError: If any item does not have enough stock.
+        ConflictError: If the cart, total or address changed after the customer confirmed.
+    """
+    order = build_order(current, data)
+    if expected_quote_id is not None and build_quote_id(order) != expected_quote_id:
+        raise ConflictError(
+            "The cart, total or address changed after you confirmed, so no order was placed. "
+            "Call checkout again to review it."
+        )
+
+    customer_id = current.customer_id
+    quantities_by_sku = {}
+    for line in order["items"]:
+        quantities_by_sku[line["sku"]] = line["quantity"]
     actions = inventory_service.build_deduct_actions(quantities_by_sku)
     actions.extend(cart_service.build_checkout_delete_actions(customer_id, quantities_by_sku))
     actions.append(repository.build_put_order_action(order))

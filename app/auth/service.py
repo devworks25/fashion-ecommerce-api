@@ -67,7 +67,14 @@ def build_login_scopes(include_admin_scope: bool = False) -> str:
     return " ".join(scopes)
 
 
-def build_authorization_url(state: str, code_challenge: str, nonce: str, include_admin_scope: bool = False) -> str:
+def build_authorization_url(
+    state: str,
+    code_challenge: str,
+    nonce: str,
+    include_admin_scope: bool = False,
+    redirect_uri: str | None = None,
+    prompt: str | None = None,
+) -> str:
     """Build the Okta authorize URL for the PKCE login flow.
 
     Args:
@@ -75,6 +82,8 @@ def build_authorization_url(state: str, code_challenge: str, nonce: str, include
         code_challenge: S256 challenge made from the code verifier.
         nonce: Random value echoed back inside the ID token.
         include_admin_scope: Also ask for the admin scope.
+        redirect_uri: Where Okta sends the browser back, defaults to the configured one.
+        prompt: Okta prompt value, for example "login" to always ask for a password.
 
     Returns:
         str: The full Okta authorization URL.
@@ -84,12 +93,14 @@ def build_authorization_url(state: str, code_challenge: str, nonce: str, include
         "client_id": settings.okta_client_id,
         "response_type": "code",
         "scope": build_login_scopes(include_admin_scope),
-        "redirect_uri": settings.okta_redirect_uri,
+        "redirect_uri": redirect_uri or settings.okta_redirect_uri,
         "state": state,
         "nonce": nonce,
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
     }
+    if prompt:
+        params["prompt"] = prompt
     return f"{settings.okta_authorize_url}?{urlencode(params)}"
 
 

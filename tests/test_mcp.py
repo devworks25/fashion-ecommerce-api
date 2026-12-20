@@ -227,6 +227,12 @@ ADDRESS = {
 }
 
 
+def add_sample_address(shopper) -> None:
+    """Give the customer a profile with a default address."""
+    shopper.post("/api/v1/customers/me", json={"first_name": "Riya", "last_name": "Patel"})
+    shopper.post("/api/v1/customers/me/addresses", json=ADDRESS)
+
+
 def place_sample_order() -> str:
     """Put one product in the customer's cart and check out through the API.
 
@@ -294,6 +300,7 @@ def test_checkout_stops_when_the_user_says_no(monkeypatch, okta_keys, mode):
     product = create_sample_product(make_client_for(ADMIN), price=1000.0)
     shopper = make_client_for(CUSTOMER)
     item = {"product_id": product["product_id"], "sku": product["variants"][0]["sku"], "quantity": 1}
+    add_sample_address(shopper)
     shopper.post("/api/v1/cart/items", json=item)
 
     _, message, questions = run_async(call_tool_with_answer("checkout", {"confirmed": True}, "no", mode))
@@ -301,6 +308,47 @@ def test_checkout_stops_when_the_user_says_no(monkeypatch, okta_keys, mode):
     assert "1000.0" in questions[0]
     assert len(shopper.get("/api/v1/cart").json()["items"]) == 1
     assert shopper.get("/api/v1/orders").json()["items"] == []
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_checkout_stops_when_the_cart_changes_after_the_question(monkeypatch, okta_keys, mode):
+    """A yes counts only for the cart and total the user was shown."""
+    use_mcp_token(monkeypatch, make_token(okta_keys))
+    product = create_sample_product(make_client_for(ADMIN), price=1000.0)
+    sku = product["variants"][0]["sku"]
+    shopper = make_client_for(CUSTOMER)
+    add_sample_address(shopper)
+    shopper.post("/api/v1/cart/items", json={"product_id": product["product_id"], "sku": sku, "quantity": 1})
+
+    async def change_cart_then_accept(message, response_type, params, context):
+        """Add to the cart while the question is open, then say yes."""
+        shopper.patch(f"/api/v1/cart/items/{sku}", json={"quantity": 3})
+        return {"value": True}
+
+    async def checkout():
+        """Check out with that client."""
+        async with Client(mcp, elicitation_handler=change_cart_then_accept, mode=mode) as mcp_client:
+            await mcp_client.call_tool("checkout", {})
+
+    with pytest.raises(ToolError, match="changed after you confirmed"):
+        run_async(checkout())
+    assert shopper.get("/api/v1/orders").json()["items"] == []
+    assert shopper.get("/api/v1/cart").json()["items"][0]["quantity"] == 3
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_checkout_places_the_order_the_user_confirmed(monkeypatch, okta_keys, mode):
+    """An unchanged cart is ordered after a yes."""
+    use_mcp_token(monkeypatch, make_token(okta_keys))
+    product = create_sample_product(make_client_for(ADMIN), price=1000.0)
+    shopper = make_client_for(CUSTOMER)
+    add_sample_address(shopper)
+    item = {"product_id": product["product_id"], "sku": product["variants"][0]["sku"], "quantity": 1}
+    shopper.post("/api/v1/cart/items", json=item)
+
+    result, _, questions = run_async(call_tool_with_answer("checkout", {}, "yes", mode))
+    assert result.structured_content["subtotal"] == 1000.0
+    assert f"total {result.structured_content['total']}" in questions[0]
 
 
 def test_server_reports_its_version():

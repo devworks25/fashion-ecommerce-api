@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     okta_client_id: str = "your-okta-client-id"
     okta_client_secret: str | None = None
     okta_redirect_uri: str = "http://localhost:8000/api/v1/auth/callback"
+    okta_admin_redirect_uri: str = "http://localhost:8000/api/v1/admin/callback"
     okta_post_logout_redirect_uri: str | None = None
     okta_audience: str = "api://fashion-store"
     okta_scopes: str = "openid profile email offline_access fashion.customer"

@@ -131,11 +131,13 @@ def uses_new_protocol(ctx: Context) -> bool:
     return request_context.protocol_version in MODERN_PROTOCOL_VERSIONS
 
 
-def build_question(message: str) -> mcp_types.InputRequiredResult:
+def build_question(message: str, state: str | None = None) -> mcp_types.InputRequiredResult:
     """Build a yes/no question for the client to show the user.
 
     Args:
         message: The question to show.
+        state: Value to get back with the answer, as ``ctx.request_state``. The
+            server seals it, so the client cannot change it.
 
     Returns:
         InputRequiredResult: The question. The client asks the user and calls
@@ -148,7 +150,7 @@ def build_question(message: str) -> mcp_types.InputRequiredResult:
     }
     params = mcp_types.ElicitRequestFormParams(message=message, requested_schema=schema)
     question = mcp_types.ElicitRequest(params=params)
-    return mcp_types.InputRequiredResult(input_requests={CONFIRM_KEY: question})
+    return mcp_types.InputRequiredResult(input_requests={CONFIRM_KEY: question}, request_state=state)
 
 
 def read_user_answer(ctx: Context) -> bool | None:
@@ -171,7 +173,9 @@ def read_user_answer(ctx: Context) -> bool | None:
     return content.get("value") is True
 
 
-async def confirm_with_user(ctx: Context, message: str) -> bool | mcp_types.InputRequiredResult:
+async def confirm_with_user(
+    ctx: Context, message: str, state: str | None = None
+) -> bool | mcp_types.InputRequiredResult:
     """Ask the user a yes/no question through their MCP client.
 
     The question goes to the user, not the model, so the model cannot answer it.
@@ -179,6 +183,7 @@ async def confirm_with_user(ctx: Context, message: str) -> bool | mcp_types.Inpu
     Args:
         ctx: The MCP context of the tool call.
         message: The question to show.
+        state: Sent with the question on the newer protocol, see build_question.
 
     Returns:
         bool | InputRequiredResult: The user's answer. On the newer protocol
@@ -187,7 +192,7 @@ async def confirm_with_user(ctx: Context, message: str) -> bool | mcp_types.Inpu
     if uses_new_protocol(ctx):
         answer = read_user_answer(ctx)
         if answer is None:
-            return build_question(message)
+            return build_question(message, state)
         return answer
     result = await ctx.elicit(message, response_type=bool, response_title="Confirm")
     return result.action == "accept" and result.data is True

@@ -266,3 +266,23 @@ def test_callback_works_without_the_cookie(client, okta_keys, monkeypatch):
     assert client.get("/api/v1/auth/callback", params=params).status_code == 200
     assert used_verifiers == [body["code_verifier"]]
     assert client.get("/api/v1/auth/callback", params=params).status_code == 401
+
+
+def test_admin_login_has_its_own_callback_and_admin_scope(client):
+    response = client.get("/api/v1/admin/login", follow_redirects=False)
+
+    assert response.status_code == 307
+    query = parse_qs(urlparse(response.headers["location"]).query)
+    assert query["redirect_uri"] == ["http://localhost:8000/api/v1/admin/callback"]
+    assert query["prompt"] == ["login"]
+    assert {"fashion.customer", "fashion.admin"} <= set(query["scope"][0].split())
+
+
+def test_admin_callback_refuses_a_customer(client, okta_keys, monkeypatch):
+    fake_okta_tokens(monkeypatch, make_token(okta_keys), make_token(okta_keys, aud="test-client-id"))
+    state = client.get("/api/v1/admin/login?redirect=false").json()["state"]
+
+    response = client.get("/api/v1/admin/callback", params={"code": "auth-code", "state": state})
+
+    assert response.status_code == 403
+    assert "access_token" not in response.text

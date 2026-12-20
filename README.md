@@ -291,7 +291,9 @@ need the same scopes as the REST API.
 Through the gateway every MCP request needs a login. Set `GATEWAY_MCP_REQUIRE_LOGIN=false` to make the
 public tools work without one (desktop clients then never start the login by themselves).
 
-`checkout` and `cancel_my_order` need `confirmed=true`, which the model sends after asking the user.
+`checkout` and `cancel_my_order` ask the user directly when the client supports elicitation. An order is then placed
+only if the items, prices, total and address still match what the user was asked about. Other clients need
+`confirmed=true`, which the model sends after asking the user.
 
 | Resource | Auth |
 |---|---|
