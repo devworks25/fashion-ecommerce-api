@@ -7,12 +7,13 @@ the stock back.
 """
 
 import secrets
+import uuid
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from app.cart import service as cart_service
 from app.cart.service import round_money
-from app.core.database import decode_page_token, encode_page_token, generate_id, run_transaction, utc_now_iso
+from app.core.database import decode_page_token, encode_page_token, run_transaction, utc_now_iso
 from app.core.exceptions import ConflictError, NotFoundError
 from app.inventory import service as inventory_service
 from app.order import repository as order_repository
@@ -250,7 +251,8 @@ def create_shipment(data: ShipmentCreate) -> ShipmentResponse:
     method = ShippingMethod(order.get("shipping_method") or ShippingMethod.STANDARD.value)
     now = utc_now_iso()
     shipment = {
-        "shipment_id": generate_id(),
+        # Competing requests for one tracking number must use the same conditional put key.
+        "shipment_id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"fashion-store:tracking:{tracking_number}")),
         "order_id": order["order_id"],
         "customer_id": order["customer_id"],
         "carrier": data.carrier or get_store_rules().default_carrier,
@@ -275,7 +277,7 @@ def create_shipment(data: ShipmentCreate) -> ShipmentResponse:
         extra_fields={"shipment_id": shipment["shipment_id"], "tracking_number": tracking_number},
     )
     actions = [repository.build_put_shipment_action(shipment), order_update]
-    run_transaction(actions, ConflictError, "The order changed while shipping. Please refresh and try again.")
+    run_transaction(actions, ConflictError, "The order changed or the tracking number is already used.")
     return build_shipment_response(shipment)
 
 

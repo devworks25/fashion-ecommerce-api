@@ -178,7 +178,7 @@ def add_item(customer_id: str, data: CartItemAdd) -> CartResponse:
         if new_quantity > 10:
             raise BadRequestError("You can buy at most 10 units of one item.")
         ensure_stock(data.sku, new_quantity)
-        repository.update_cart_quantity(customer_id, data.sku, new_quantity, now)
+        repository.update_cart_quantity(customer_id, data.sku, new_quantity, now, int(existing["quantity"]))
         return get_cart(customer_id)
 
     max_cart_lines = get_store_rules().max_cart_lines
@@ -223,7 +223,7 @@ def update_item_quantity(customer_id: str, sku: str, quantity: int) -> CartRespo
         raise NotFoundError(f"SKU {sku} is not in your cart.")
     if quantity > int(existing["quantity"]):
         ensure_stock(sku, quantity)
-    repository.update_cart_quantity(customer_id, sku, quantity, utc_now_iso())
+    repository.update_cart_quantity(customer_id, sku, quantity, utc_now_iso(), int(existing["quantity"]))
     return get_cart(customer_id)
 
 

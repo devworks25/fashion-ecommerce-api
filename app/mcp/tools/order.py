@@ -17,17 +17,20 @@ from app.order import service as order_service
 from app.order.schemas import CheckoutRequest, OrderListResponse, OrderResponse, OrderStatus
 from app.shipping.schemas import ShippingMethod
 
-def list_my_orders(status: OrderStatus | None = None, limit: PageLimit = 20) -> OrderListResponse:
+def list_my_orders(
+    status: OrderStatus | None = None, limit: PageLimit = 20, next_token: str | None = None
+) -> OrderListResponse:
     """List the logged in customer's orders, newest first.
 
     Args:
         status: Only orders with this status.
         limit: Max orders to return.
+        next_token: Token from the previous page.
 
     Returns:
         OrderListResponse: The orders.
     """
-    return order_service.list_orders(get_mcp_customer().customer_id, status, limit)
+    return order_service.list_orders(get_mcp_customer().customer_id, status, limit, next_token)
 
 
 def get_my_order(order_id: str) -> OrderResponse:

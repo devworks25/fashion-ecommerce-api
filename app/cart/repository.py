@@ -5,7 +5,7 @@ from botocore.exceptions import ClientError
 
 from app.core.config import get_settings
 from app.core.database import get_table, serialize_values, to_decimal
-from app.core.exceptions import NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError
 
 
 def get_cart_table():
@@ -54,7 +54,7 @@ def find_cart_item(customer_id: str, sku: str) -> dict | None:
 
 
 def save_cart_item(item: dict) -> dict:
-    """Create or replace a cart line.
+    """Create a cart line only if it is still absent.
 
     Args:
         item: The full cart line.
@@ -62,11 +62,16 @@ def save_cart_item(item: dict) -> dict:
     Returns:
         dict: The saved line.
     """
-    get_cart_table().put_item(Item=to_decimal(item))
+    try:
+        get_cart_table().put_item(Item=to_decimal(item), ConditionExpression=Attr("sku").not_exists())
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            raise ConflictError("Cart item changed. Refresh your cart and try again.") from error
+        raise
     return item
 
 
-def update_cart_quantity(customer_id: str, sku: str, quantity: int, updated_at: str) -> dict:
+def update_cart_quantity(customer_id: str, sku: str, quantity: int, updated_at: str, expected_quantity: int) -> dict:
     """Change the quantity of a cart line.
 
     Args:
@@ -74,24 +79,25 @@ def update_cart_quantity(customer_id: str, sku: str, quantity: int, updated_at: 
         sku: The SKU of the line.
         quantity: The new quantity.
         updated_at: Timestamp of the change.
+        expected_quantity: Quantity read before the change.
 
     Returns:
         dict: The line after the update.
 
     Raises:
-        NotFoundError: If the SKU is not in the cart.
+        ConflictError: If the line changed or was removed.
     """
     try:
         response = get_cart_table().update_item(
             Key={"customer_id": customer_id, "sku": sku},
             UpdateExpression="SET quantity = :quantity, updated_at = :updated_at",
-            ConditionExpression=Attr("sku").exists(),
+            ConditionExpression=Attr("quantity").eq(expected_quantity),
             ExpressionAttributeValues={":quantity": quantity, ":updated_at": updated_at},
             ReturnValues="ALL_NEW",
         )
     except ClientError as error:
         if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
-            raise NotFoundError(f"SKU {sku} is not in your cart.") from error
+            raise ConflictError("Cart item changed. Refresh your cart and try again.") from error
         raise
     return response["Attributes"]
 

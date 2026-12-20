@@ -4,15 +4,19 @@ from fastmcp import FastMCP
 
 from app.category import service as category_service
 from app.category.schemas import CategoryCreate, CategoryListResponse, CategoryResponse
-from app.mcp.tools.common import get_mcp_admin, register_tool_group
+from app.mcp.tools.common import PageLimit, get_mcp_admin, register_tool_group
 
-def list_categories() -> CategoryListResponse:
+def list_categories(limit: PageLimit = 100, next_token: str | None = None) -> CategoryListResponse:
     """List all fashion categories (for example Men, Women, Accessories).
+
+    Args:
+        limit: Categories per page.
+        next_token: Token from the previous page.
 
     Returns:
         CategoryListResponse: The categories.
     """
-    return category_service.list_categories(limit=100)
+    return category_service.list_categories(limit, next_token)
 
 
 def admin_create_category(category: CategoryCreate) -> CategoryResponse:

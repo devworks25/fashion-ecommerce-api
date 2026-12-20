@@ -161,3 +161,13 @@ def test_admin_shipment_queue_by_status():
     queue = admin.get("/api/v1/shipping/shipments", params={"status": "LABEL_CREATED"}).json()
     assert [item["order_id"] for item in queue["items"]] == [order["order_id"]]
     assert make_client_for(CUSTOMER).get("/api/v1/shipping/shipments").status_code == 403
+
+
+def test_duplicate_tracking_rejected_even_when_index_is_stale(monkeypatch):
+    first, second = place_order(), place_order()
+    admin = make_client_for(ADMIN)
+    monkeypatch.setattr(shipping_service.repository, "find_shipment_by_tracking_number", lambda _: None)
+    path = "/api/v1/shipping/shipments"
+    assert admin.post(path, json={"order_id": first["order_id"], "tracking_number": "abc123"}).status_code == 201
+    assert admin.post(path, json={"order_id": second["order_id"], "tracking_number": "ABC123"}).status_code == 409
+    assert admin.get(f"/api/v1/orders/admin/{second['order_id']}").json()["order_status"] == "CONFIRMED"

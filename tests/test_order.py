@@ -167,3 +167,16 @@ def test_admin_status_flow_and_customer_isolation():
     assert shipment.status_code == 201
     assert admin.get(f"/api/v1/orders/admin/{order_id}").json()["order_status"] == "SHIPPED"
     assert make_client_for(CUSTOMER).post(f"/api/v1/orders/{order_id}/cancel").status_code == 409
+
+
+def test_stale_cart_writes_preserve_current_quantity(monkeypatch):
+    product, sku = setup_product(stock=5)
+    shopper = make_client_for(CUSTOMER)
+    item = {"product_id": product["product_id"], "sku": sku, "quantity": 2}
+    assert shopper.post("/api/v1/cart/items", json=item).status_code == 201
+
+    for stale in (None, {"quantity": 1}):
+        monkeypatch.setattr(cart_service.repository, "find_cart_item", lambda *_: stale)
+        assert shopper.post("/api/v1/cart/items", json=item).status_code == 409
+    assert shopper.patch(f"/api/v1/cart/items/{sku}", json={"quantity": 3}).status_code == 409
+    assert shopper.get("/api/v1/cart").json()["items"][0]["quantity"] == 2

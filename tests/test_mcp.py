@@ -375,3 +375,15 @@ def test_my_order_resource_needs_login():
     with pytest.raises(MCPError) as error:
         run_async(read_order())
     assert "needs login" in str(error.value)
+
+
+def test_order_and_category_pagination(monkeypatch, okta_keys):
+    use_mcp_token(monkeypatch, make_token(okta_keys))
+    place_sample_order()
+    place_sample_order()
+    make_client_for(ADMIN).post("/api/v1/categories", json={"name": "Women"})
+    for tool, key in [("list_my_orders", "order_id"), ("list_categories", "category_id")]:
+        first = run_async(call_tool(tool, {"limit": 1})).structured_content
+        second = run_async(call_tool(tool, {"next_token": first["next_token"]})).structured_content
+        assert len(first["items"]) == len(second["items"]) == 1
+        assert first["items"][0][key] != second["items"][0][key]
